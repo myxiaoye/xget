@@ -1,0 +1,72 @@
+name: Auto Sync Upstream & Deploy
+
+on:
+  schedule:
+    # 北京时间凌晨 4 点 = UTC 20:00
+    - cron: '0 20 * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: auto-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout fork main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Configure git
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Fetch upstream
+        run: |
+          git remote add upstream https://github.com/xixu-me/Xget.git
+          git fetch upstream main
+
+      - name: Sync from upstream
+        id: sync
+        run: |
+          BEFORE=$(git rev-parse HEAD)
+          if git merge --no-edit upstream/main; then
+            echo "merge ok"
+          else
+            git merge --abort || true
+            git reset --hard upstream/main
+            echo "conflict - hard reset to upstream"
+          fi
+          AFTER=$(git rev-parse HEAD)
+          if [ "$BEFORE" != "$AFTER" ]; then
+            git push --force-with-lease origin main || git push --force origin main
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            echo "Synced to $AFTER"
+          else
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "Already up to date with upstream"
+          fi
+
+      - name: Setup Node.js
+        if: steps.sync.outputs.changed == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Wrangler CLI
+        if: steps.sync.outputs.changed == 'true'
+        run: npm install --global wrangler@4.76.0
+
+      - name: Deploy to Cloudflare Workers
+        if: steps.sync.outputs.changed == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: wrangler deploy
